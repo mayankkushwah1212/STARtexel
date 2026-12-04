@@ -44,6 +44,7 @@ function generatePseudoEmbedding(seed: number): string {
 
 // Helper to generate chained audit logs
 let lastHash = 'GENESIS';
+let lastSeq = 0;
 
 interface AuditLogInput {
   actorId: string | null;
@@ -71,7 +72,9 @@ function createChainedAuditLog(input: AuditLogInput) {
   const canonicalPayload = canonicalJsonStringify(input.payload);
   const dataToHash = `${lastHash}|${input.actorId || 'SYSTEM'}|${input.action}|${input.entity}|${input.entityId}|${canonicalPayload}|${input.createdAt.toISOString()}`;
   const hash = crypto.createHash('sha256').update(dataToHash).digest('hex');
+  lastSeq += 1;
   const record = {
+    seq: BigInt(lastSeq),
     actorId: input.actorId,
     action: input.action,
     entity: input.entity,
@@ -88,6 +91,7 @@ function createChainedAuditLog(input: AuditLogInput) {
 async function main() {
   console.log('🌱 Starting database seeding for Startexel...');
   lastHash = 'GENESIS';
+  lastSeq = 0;
 
   // Synchronize startexel_app password from environment if provided
   const appDbPassword = process.env.APP_DB_PASSWORD;
@@ -98,6 +102,7 @@ async function main() {
   }
 
   // Clean existing data in reverse relational order
+  await prisma.auditAnchorOutbox.deleteMany();
   await prisma.auditLog.deleteMany();
   await prisma.document.deleteMany();
   await prisma.procurement.deleteMany();
@@ -1048,8 +1053,16 @@ async function main() {
   ];
 
   for (const entry of auditEntries) {
-    await prisma.auditLog.create({
+    const created = await prisma.auditLog.create({
       data: entry,
+    });
+    await prisma.auditAnchorOutbox.create({
+      data: {
+        auditLogId: created.id,
+        seq: created.seq,
+        hash: created.hash,
+        prevHash: created.prevHash,
+      },
     });
   }
 

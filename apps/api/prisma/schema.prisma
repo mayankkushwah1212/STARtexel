@@ -133,6 +133,13 @@ enum DocumentCategory {
   OTHER
 }
 
+enum AuditAnchorStatus {
+  PENDING
+  ANCHORED
+  CONFLICT
+  FAILED_PERMANENT
+}
+
 // ==============================================================================
 // MODELS (11 CORE ENTITIES)
 // ==============================================================================
@@ -404,6 +411,7 @@ model Document {
 
 model AuditLog {
   id        String   @id @default(uuid()) @db.Uuid
+  seq       BigInt   @unique
   actorId   String?  @map("actor_id") @db.Uuid
   action    String   @db.VarChar(100)
   entity    String   @db.VarChar(100)
@@ -413,8 +421,28 @@ model AuditLog {
   hash      String   @db.VarChar(64)
   createdAt DateTime @default(now()) @map("created_at")
 
-  actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actor        User?              @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  anchorOutbox AuditAnchorOutbox?
 
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+model AuditAnchorOutbox {
+  id            String            @id @default(uuid()) @db.Uuid
+  auditLogId    String            @unique @map("audit_log_id") @db.Uuid
+  seq           BigInt            @unique
+  hash          String            @db.VarChar(64)
+  prevHash      String            @map("prev_hash") @db.VarChar(64)
+  status        AuditAnchorStatus @default(PENDING)
+  attempts      Int               @default(0)
+  nextAttemptAt DateTime          @default(now()) @map("next_attempt_at")
+  lastError     String?           @map("last_error") @db.Text
+  anchoredAt    DateTime?         @map("anchored_at")
+  createdAt     DateTime          @default(now()) @map("created_at")
+
+  auditLog AuditLog @relation(fields: [auditLogId], references: [id], onDelete: Restrict)
+
+  @@index([status, nextAttemptAt])
+  @@map("audit_anchor_outbox")
 }

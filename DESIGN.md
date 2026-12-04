@@ -224,9 +224,10 @@ Polymorphic document store tracking pitch decks, test reports, specifications, a
   - `startupId` (FK -> `startups.id`)
 - **`createdAt`** / **`updatedAt`** (`Timestamp`).
 
-### 3.11. `audit_logs`
+### 3.11. `audit_logs` & `audit_anchor_outbox`
 Cryptographically secured, tamper-evident immutable log for tracking governance and high-stakes operations.
 - **`id`** (`UUID`, Primary Key): Unique identifier.
+- **`seq`** (`BigInt`, Unique): Monotonic sequence number assigned under `pg_advisory_xact_lock(hashtext('audit_logs'))` and used consistently for chaining and verification.
 - **`actor_id`** (`UUID`, Nullable, FK -> `users.id`): User who triggered the event.
 - **`action`** (`VarChar(100)`): Event verb (e.g., `PROPOSAL_SUBMITTED`, `EVALUATION_FINALIZED`, `MILESTONE_VERIFIED`, `CONTRACT_SIGNED`).
 - **`entity`** (`VarChar(100)`): Target entity type (`Proposal`, `Pilot`, `Procurement`, etc.).
@@ -235,7 +236,9 @@ Cryptographically secured, tamper-evident immutable log for tracking governance 
 - **`prev_hash`** (`VarChar(64)`): SHA-256 hash of previous audit log row (`"GENESIS"` for initial record).
 - **`hash`** (`VarChar(64)`): Current block SHA-256 hash computed over `(prev_hash + actor_id + action + entity + entity_id + payload + created_at)`.
 - **`created_at`** (`Timestamp`, Default `now()`): Creation timestamp.
-- **Index**: Dedicated B-Tree index on `created_at` for high-speed chronological auditing.
+- **External Object Lock Anchoring (`audit_anchor_outbox`)**: Every `audit_logs` insert writes a matching `PENDING` row to `audit_anchor_outbox` in the same transaction. A background outbox worker ships immutable per-`seq` anchor objects (`anchors/<seq>.json`) to MinIO/S3 with `IfNoneMatch: '*'` and **Object Lock retention of 365 days by default** (`AUDIT_ANCHOR_RETENTION_DAYS=365`, `COMPLIANCE` mode in production, `GOVERNANCE` mode in development/tests).
+- **Verification Concurrency & Integrity Checks**: `GET /audit/verify` lists S3/MinIO object versions and delete markers *before* opening a PostgreSQL `REPEATABLE READ` snapshot of `audit_logs` and `audit_anchor_outbox`. Delete markers, multiple object versions for one `seq`, missing `ANCHORED` objects, tail truncation, or historical mismatches report `TAMPERED`; `PENDING` or `FAILED_PERMANENT` entries (including gaps they cause) or unreachable anchor stores report `INDETERMINATE` (`"Couldn't verify"`).
+- **Unanchored-Window Limitation**: Committed actions never fail because external anchoring failed. Consequently, a brief post-commit window exists before the outbox worker anchors newly committed rows in MinIO/S3. During this window, `startexel_app` remains blocked by DB privilege revocations and Prisma middleware, and un-outboxed DB rows are caught as `UNANCHORED_ORPHAN_ROWS`; however, a `postgres` DBA who modifies or truncates *both* unanchored tail `audit_logs` rows and their matching unanchored `audit_anchor_outbox` rows before anchoring completes cannot be detected by the external anchor until anchoring occurs.
 - **Immutability Contract**: Strictly append-only; updates and deletions are programmatically and structurally disallowed.
 
 ---

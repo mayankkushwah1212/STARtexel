@@ -912,6 +912,7 @@ describe('Evaluations, Pilots with Milestones & Procurements (e2e)', () => {
   // ============================================================================
   describe('Cryptographic Audit Log Verification', () => {
     it('verifies that all evaluation, pilot, milestone, and procurement events are cryptographically intact in SHA-256 hash chain', async () => {
+      await auditService.flushPendingAnchors();
       const verification = await auditService.verifyChain();
       expect(verification.valid).toBe(true);
       expect(verification.totalRecords).toBeGreaterThan(0);
@@ -920,6 +921,7 @@ describe('Evaluations, Pilots with Milestones & Procurements (e2e)', () => {
       // Also verify via GET /audit/verify
       const httpRes = await request(app.getHttpServer())
         .get('/audit/verify')
+        .set('Authorization', `Bearer ${auditorToken}`)
         .expect(200);
 
       expect(httpRes.body.valid).toBe(true);

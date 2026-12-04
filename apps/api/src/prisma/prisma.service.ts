@@ -16,6 +16,14 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
           );
         }
       }
+      if (params.model === 'AuditAnchorOutbox') {
+        const disallowedOutboxActions = ['delete', 'deleteMany', 'upsert'];
+        if (disallowedOutboxActions.includes(params.action)) {
+          throw new Error(
+            `[ImmutableAuditOutbox] Operation '${params.action}' is prohibited on audit_anchor_outbox.`,
+          );
+        }
+      }
       return next(params);
     });
   }
