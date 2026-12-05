@@ -1,11 +1,15 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { getProblemByIdOrSlug } from '@/lib/api';
+import { getProblemByIdOrSlug, getProblemSubmissionClosureReason } from '@/lib/api';
 import { getSession } from '@/lib/auth';
+import ProposalSubmissionPanel from '@/components/ProposalSubmissionPanel';
 
 interface ProblemDetailPageProps {
   params: {
     idOrSlug: string;
+  };
+  searchParams?: {
+    submit?: string;
   };
 }
 
@@ -16,7 +20,7 @@ const SEVERITY_COLORS: Record<string, string> = {
   LOW: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700',
 };
 
-export default async function ProblemDetailPage({ params }: ProblemDetailPageProps) {
+export default async function ProblemDetailPage({ params, searchParams }: ProblemDetailPageProps) {
   const problem = await getProblemByIdOrSlug(params.idOrSlug);
 
   if (!problem) {
@@ -24,6 +28,12 @@ export default async function ProblemDetailPage({ params }: ProblemDetailPagePro
   }
 
   const session = await getSession();
+  const closureReason = getProblemSubmissionClosureReason(problem);
+  const canStartupSubmit =
+    session?.role === 'STARTUP' &&
+    session?.status === 'ACTIVE' &&
+    Boolean(session?.startupId) &&
+    !closureReason;
 
   const severityClass =
     SEVERITY_COLORS[problem.severity] ||
@@ -182,29 +192,69 @@ export default async function ProblemDetailPage({ params }: ProblemDetailPagePro
             </section>
           )}
 
-          {/* Submission Guidance / Call to action */}
-          <div className="p-6 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div>
-              <h4 className="text-sm font-bold text-blue-900 dark:text-blue-200">
-                Are you an innovative startup solving this challenge?
+          {/* Role-aware Proposal Submission Area */}
+          {!session ? (
+            <div className="p-6 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div>
+                <h4 className="text-sm font-bold text-blue-900 dark:text-blue-200">
+                  Are you an innovative startup solving this challenge?
+                </h4>
+                <p className="text-xs text-blue-700 dark:text-blue-300 mt-0.5">
+                  {closureReason
+                    ? closureReason
+                    : 'Sign in with an active STARTUP account to submit a proposal.'}
+                </p>
+              </div>
+              {!closureReason && (
+                <Link
+                  href={`/login?redirect=${encodeURIComponent(`/problems/${problem.slug || problem.id}?submit=1`)}`}
+                  className="text-xs font-semibold px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white whitespace-nowrap shadow-sm transition-colors"
+                >
+                  Sign In to Submit Proposal &rarr;
+                </Link>
+              )}
+            </div>
+          ) : session.role !== 'STARTUP' ? (
+            <div className="p-6 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Proposal Submission Restricted
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Only <span className="font-semibold">STARTUP</span> accounts can submit proposals. You are signed in as{' '}
+                  <span className="font-mono font-semibold">{session.role}</span>.
+                </p>
+              </div>
+              <span className="text-xs font-mono font-semibold px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                Role: {session.role}
+              </span>
+            </div>
+          ) : closureReason ? (
+            <div className="p-6 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                Submissions Closed
               </h4>
-              <p className="text-xs text-blue-700 dark:text-blue-300 mt-0.5">
-                Eligible startups can submit technical proposals and compete for funded government pilots.
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                {closureReason}
               </p>
             </div>
-            {session ? (
-              <span className="text-xs font-semibold px-4 py-2 rounded-lg bg-blue-600 text-white whitespace-nowrap shadow-sm">
-                Logged in as {session.role}
-              </span>
-            ) : (
-              <Link
-                href="/login"
-                className="text-xs font-semibold px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white whitespace-nowrap shadow-sm transition-colors"
-              >
-                Sign In to Participate &rarr;
-              </Link>
-            )}
-          </div>
+          ) : !canStartupSubmit ? (
+            <div className="p-6 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900">
+              <h4 className="text-sm font-bold text-amber-900 dark:text-amber-200">
+                Startup Profile Required
+              </h4>
+              <p className="text-xs text-amber-800 dark:text-amber-300 mt-1">
+                Your startup account must be ACTIVE and linked to a registered startup to submit proposals.
+              </p>
+            </div>
+          ) : (
+            <ProposalSubmissionPanel
+              problemId={problem.id}
+              problemCode={problem.code}
+              problemTitle={problem.title}
+              initialOpen={searchParams?.submit === '1'}
+            />
+          )}
         </div>
       </main>
     </div>

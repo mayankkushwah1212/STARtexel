@@ -3,11 +3,12 @@
 import { Suspense, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import { sanitizeRedirectPath } from '@/lib/security';
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectPath = searchParams.get('redirect') || '/dashboard';
+  const redirectPath = sanitizeRedirectPath(searchParams.get('redirect'), '/dashboard');
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
