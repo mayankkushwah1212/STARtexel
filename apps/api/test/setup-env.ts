@@ -32,3 +32,7 @@ if (!dbName.endsWith('_test')) {
 
 process.env.DATABASE_URL = url;
 process.env.DIRECT_URL = url;
+
+process.env.AUDIT_ANCHOR_BUCKET = 'startexel-audit-anchors-test';
+process.env.AUDIT_ANCHOR_LOCK_MODE = 'GOVERNANCE';
+process.env.AUDIT_ANCHOR_RETENTION_DAYS = '1';
