@@ -1,0 +1,32 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: startexel_test_owner
+      POSTGRES_PASSWORD: local_test_owner_password
+      POSTGRES_DB: startexel
+    ports:
+      - "127.0.0.1:15432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U startexel_test_owner -d startexel"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  minio:
+    image: scnd/minio-mirror:RELEASE.2025-09-07T16-13-09Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: startexeltest
+      MINIO_ROOT_PASSWORD: local_test_minio_password
+    ports:
+      - "127.0.0.1:19000:9000"
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live"]
+      interval: 3s
+      timeout: 5s
+      retries: 20

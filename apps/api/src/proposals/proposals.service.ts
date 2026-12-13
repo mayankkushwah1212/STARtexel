@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -12,7 +13,7 @@ import { UpdateProposalDto } from './dto/update-proposal.dto';
 import { ProposalStatusTransitionDto } from './dto/proposal-status-transition.dto';
 import { QueryProposalsDto } from './dto/query-proposals.dto';
 import { validateProposalTransition } from './proposals.state-machine';
-import { ProblemStatus, ProposalStatus, Role, UserStatus } from '@prisma/client';
+import { Prisma, ProblemStatus, ProposalStatus, Role, UserStatus } from '@prisma/client';
 
 @Injectable()
 export class ProposalsService {
@@ -74,55 +75,103 @@ export class ProposalsService {
       throw new BadRequestException('The proposal submission deadline for this challenge has passed.');
     }
 
-    // 3. Generate proposal code
-    const year = new Date().getFullYear();
-    const count = await this.prisma.proposal.count();
-    const code = `PROP-${year}-${String(count + 1).padStart(3, '0')}`;
+    // 3. Only ADMIN may choose a status; startups always start as SUBMITTED
+    const initialStatus =
+      currentUser.role === Role.ADMIN
+        ? dto.status || ProposalStatus.SUBMITTED
+        : ProposalStatus.SUBMITTED;
 
-    const proposal = await this.prisma.proposal.create({
-      data: {
-        code,
-        title: dto.title.trim(),
-        summary: dto.summary.trim(),
-        technicalApproach: dto.technicalApproach.trim(),
-        budget: dto.budget,
-        durationMonths: dto.durationMonths,
-        status: dto.status || ProposalStatus.SUBMITTED,
-        problemId: problem.id,
-        startupId,
-        submittedById: currentUser.id,
-      },
-      include: {
-        startup: {
-          select: { id: true, name: true, registrationNumber: true },
-        },
-        problem: {
-          select: { id: true, title: true, code: true, departmentId: true },
-        },
-        submittedBy: {
-          select: { id: true, firstName: true, lastName: true, email: true },
-        },
-      },
-    });
+    const activeStatuses = { notIn: [ProposalStatus.WITHDRAWN, ProposalStatus.REJECTED] };
+    const maxAttempts = 3;
 
-    // 4. Record submission in audit trail
-    await this.auditService.record({
-      actorId: currentUser.id,
-      action: 'PROPOSAL_SUBMITTED',
-      entity: 'Proposal',
-      entityId: proposal.id,
-      payload: {
-        code: proposal.code,
-        title: proposal.title,
-        problemId: proposal.problemId,
-        startupId: proposal.startupId,
-        budget: Number(proposal.budget),
-        durationMonths: proposal.durationMonths,
-        status: proposal.status,
-      },
-    });
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        // 4. Insert + audit record in ONE transaction:
+        //    if the audit write fails, the proposal is rolled back (no orphans).
+        const proposal = await this.prisma.$transaction(async (tx) => {
+          const existing = await tx.proposal.findFirst({
+            where: { problemId: problem.id, startupId, status: activeStatuses },
+            select: { code: true },
+          });
+          if (existing) {
+            throw new ConflictException(
+              `Your startup already has an active proposal (${existing.code}) for this problem. Withdraw it before submitting a new one.`,
+            );
+          }
 
-    return proposal;
+          const year = new Date().getFullYear();
+          const count = await tx.proposal.count();
+          const code = `PROP-${year}-${String(count + attempt).padStart(3, '0')}`;
+
+          const created = await tx.proposal.create({
+            data: {
+              code,
+              title: dto.title.trim(),
+              summary: dto.summary.trim(),
+              technicalApproach: dto.technicalApproach.trim(),
+              budget: dto.budget,
+              durationMonths: dto.durationMonths,
+              status: initialStatus,
+              problemId: problem.id,
+              startupId,
+              submittedById: currentUser.id,
+            },
+            include: {
+              startup: {
+                select: { id: true, name: true, registrationNumber: true },
+              },
+              problem: {
+                select: { id: true, title: true, code: true, departmentId: true },
+              },
+              submittedBy: {
+                select: { id: true, firstName: true, lastName: true, email: true },
+              },
+            },
+          });
+
+          await this.auditService.record(
+            {
+              actorId: currentUser.id,
+              action: 'PROPOSAL_SUBMITTED',
+              entity: 'Proposal',
+              entityId: created.id,
+              payload: {
+                code: created.code,
+                title: created.title,
+                problemId: created.problemId,
+                startupId: created.startupId,
+                budget: Number(created.budget),
+                durationMonths: created.durationMonths,
+                status: created.status,
+              },
+            },
+            tx,
+          );
+
+          return created;
+        });
+
+        // Best-effort external anchoring after the transaction has committed
+        await this.auditService.flushPendingAnchors();
+        return proposal;
+      } catch (err) {
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+          const target = String(err.meta?.target ?? '');
+          if (target.includes('code') && attempt < maxAttempts) {
+            continue; // proposal code collision: retry with the next number
+          }
+          if (!target.includes('code')) {
+            // unique index on (problem, startup) for active proposals
+            throw new ConflictException(
+              'Your startup already has an active proposal for this problem.',
+            );
+          }
+        }
+        throw err;
+      }
+    }
+
+    throw new ConflictException('Could not generate a unique proposal code. Please retry.');
   }
 
   async findAll(query: QueryProposalsDto, currentUser: any) {

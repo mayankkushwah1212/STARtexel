@@ -164,7 +164,11 @@ export class AuditService {
       const createdAt = input.createdAt || new Date();
 
       // 3. Compute SHA-256 hash using canonical JSON representation (existing formula preserved)
-      const canonicalPayload = canonicalJsonStringify(input.payload);
+      const normalizedPayload = JSON.parse(
+        JSON.stringify(input.payload),
+      );
+
+      const canonicalPayload = canonicalJsonStringify(normalizedPayload);
       const dataToHash = `${prevHash}|${input.actorId || 'SYSTEM'}|${input.action}|${input.entity}|${input.entityId}|${canonicalPayload}|${createdAt.toISOString()}`;
       const hash = crypto.createHash('sha256').update(dataToHash).digest('hex');
 
@@ -177,7 +181,7 @@ export class AuditService {
             action: input.action,
             entity: input.entity,
             entityId: input.entityId,
-            payload: input.payload,
+            payload: normalizedPayload,
             prevHash,
             hash,
             createdAt,
@@ -210,7 +214,7 @@ export class AuditService {
         action: input.action,
         entity: input.entity,
         entityId: input.entityId,
-        payload: input.payload,
+        payload: normalizedPayload,
         prevHash,
         hash,
         createdAt,
@@ -509,7 +513,7 @@ export class AuditService {
           reason: 'HASH_MISMATCH',
           expectedHash: computedHash,
           actualHash: record.hash,
-          message: `Audit chain broken at index ${i} (seq ${seqNum}): stored hash does not match recomputed SHA-256 digest (data was tampered with).`,
+          message: `Audit chain broken at index ${i} (seq ${seqNum}): stored hash does not match recomputed SHA-256 digest. Record integrity cannot be established.`,
           tamperedRecord: {
             id: record.id,
             seq: seqNum,

@@ -598,9 +598,10 @@ describe('Problems & Proposals CRUD, RBAC & State Machines', () => {
       // Create draft proposal
       const prop = await request(app.getHttpServer())
         .post('/proposals')
-        .set('Authorization', `Bearer ${startupAeroToken}`)
+        .set('Authorization', `Bearer ${adminToken}`)
         .send({
           problemId: openProblemId,
+          startupId: startupAeroId,
           title: 'Draft Lifecycle Proposal',
           summary: 'Testing draft to submitted to under review.',
           technicalApproach: 'Lifecycle testing architecture.',
