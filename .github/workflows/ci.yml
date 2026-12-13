@@ -1,0 +1,81 @@
+name: STARtexel CI
+
+on:
+  push:
+    branches:
+      - master
+      - 'fix/**'
+      - 'feature/**'
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: Build, Lint and Regression Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    env:
+      CI: 'true'
+      NEXT_TELEMETRY_DISABLED: '1'
+      API_URL: http://127.0.0.1:4000
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9.15.4
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: pnpm
+
+      - name: Verify runtime environment
+        run: |
+          node --version
+          pnpm --version
+          docker --version
+          docker compose version
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: pnpm --filter @startexel/api prisma:generate
+
+      - name: Validate workspace lint
+        run: pnpm -r lint
+
+      - name: Run isolated backend regression
+        run: pnpm test:isolated
+
+      - name: Validate production builds
+        run: pnpm -r build
+
+      - name: Validate frontend TypeScript
+        run: pnpm --filter @startexel/web exec tsc --noEmit
+
+      - name: Cleanup isolated infrastructure
+        if: always()
+        run: |
+          docker compose \
+            -p startexel-test \
+            -f docker-compose.test.yml \
+            down --remove-orphans
