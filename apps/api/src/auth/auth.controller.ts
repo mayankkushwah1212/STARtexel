@@ -13,11 +13,13 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Post('register')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: 'Register a new STARTUP or DEPT account (starts in PENDING status)' })
+  @ApiOperation({ summary: 'Register a new STARTUP account (starts in PENDING status)' })
   @ApiResponse({ status: 201, description: 'User successfully registered in PENDING status' })
   @ApiResponse({ status: 400, description: 'Validation error or prohibited role' })
-  @ApiResponse({ status: 409, description: 'Email already registered' })
+  @ApiResponse({ status: 409, description: 'Email or startup registration number already registered' })
   async register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
   }

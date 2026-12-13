@@ -63,6 +63,15 @@ describe('Auth & RBAC Unit Tests', () => {
     }
 
     mockPrismaService = {
+      startup: {
+        create: jest.fn(async ({ data }) => ({
+          id: 'startup-unit-test',
+          ...data,
+        })),
+      },
+      $transaction: jest.fn(async (callback) =>
+        callback(mockPrismaService),
+      ),
       user: {
         findUnique: jest.fn(async ({ where }) => {
           if (where.id) {
@@ -76,7 +85,7 @@ describe('Auth & RBAC Unit Tests', () => {
           }
           return null;
         }),
-        create: jest.fn(async ({ data }) => {
+        create: jest.fn(async ({ data, select }) => {
           const user = {
             id: `usr-${Date.now()}`,
             createdAt: new Date(),
@@ -84,6 +93,13 @@ describe('Auth & RBAC Unit Tests', () => {
             ...data,
           };
           usersStore.set(user.email, user);
+          if (select) {
+            return Object.fromEntries(
+              Object.keys(select)
+                .filter((key) => select[key])
+                .map((key) => [key, user[key]]),
+            );
+          }
           return user;
         }),
         update: jest.fn(async ({ where, data }) => {
@@ -120,6 +136,10 @@ describe('Auth & RBAC Unit Tests', () => {
     it('successfully registers STARTUP user with status PENDING', async () => {
       const result = await authService.register({
         email: 'newfounder@innovate.io',
+        startupName: 'Test Innovations',
+        registrationNumber: 'TEST-REG-001',
+        industry: 'Technology',
+        description: 'Technology solutions for public infrastructure.',
         password: 'Password123!',
         firstName: 'Alice',
         lastName: 'Founder',
@@ -129,27 +149,47 @@ describe('Auth & RBAC Unit Tests', () => {
       expect(result.message).toContain('pending administrator approval');
       expect(result.user).toBeDefined();
       expect(result.user.email).toBe('newfounder@innovate.io');
+      expect(result.user.startupId).toBe('startup-unit-test');
+      expect(result.startup.verified).toBe(false);
+      expect(mockPrismaService.$transaction).toHaveBeenCalled();
+      expect(mockPrismaService.startup.create).toHaveBeenCalled();
+      expect(
+        await bcrypt.compare(
+          'Password123!',
+          usersStore.get('newfounder@innovate.io').passwordHash,
+        ),
+      ).toBe(true);
       expect(result.user.role).toBe(Role.STARTUP);
       expect(result.user.status).toBe(UserStatus.PENDING);
       expect((result.user as any).passwordHash).toBeUndefined();
     });
 
-    it('successfully registers DEPT user with status PENDING', async () => {
-      const result = await authService.register({
-        email: 'officer@water.gov',
-        password: 'Password123!',
-        firstName: 'John',
-        lastName: 'Officer',
-        role: Role.DEPT,
-      });
+    it('rejects public DEPT registration', async () => {
+      await expect(
+        authService.register({
+          email: 'officer@water.gov',
+          password: 'Password123!',
+          firstName: 'John',
+          lastName: 'Officer',
+          role: Role.DEPT,
+          startupName: 'Test Innovations',
+          registrationNumber: 'TEST-DEPT-001',
+          industry: 'Technology',
+          description: 'Technology solutions for public infrastructure.',
+        }),
+      ).rejects.toThrow(BadRequestException);
 
-      expect(result.user.role).toBe(Role.DEPT);
-      expect(result.user.status).toBe(UserStatus.PENDING);
+      expect(mockPrismaService.startup.create)
+        .not.toHaveBeenCalled();
     });
 
     it('defaults to STARTUP role if no role specified', async () => {
       const result = await authService.register({
         email: 'defaultrole@test.io',
+        startupName: 'Test Innovations',
+        registrationNumber: 'TEST-REG-001',
+        industry: 'Technology',
+        description: 'Technology solutions for public infrastructure.',
         password: 'Password123!',
         firstName: 'Default',
         lastName: 'Role',
@@ -163,6 +203,10 @@ describe('Auth & RBAC Unit Tests', () => {
       await expect(
         authService.register({
           email: 'hacker@startexel.gov',
+          startupName: 'Test Innovations',
+          registrationNumber: 'TEST-REG-001',
+          industry: 'Technology',
+          description: 'Technology solutions for public infrastructure.',
           password: 'Password123!',
           firstName: 'Evil',
           lastName: 'Admin',
@@ -175,6 +219,10 @@ describe('Auth & RBAC Unit Tests', () => {
       await expect(
         authService.register({
           email: 'evaluator@test.org',
+          startupName: 'Test Innovations',
+          registrationNumber: 'TEST-REG-001',
+          industry: 'Technology',
+          description: 'Technology solutions for public infrastructure.',
           password: 'Password123!',
           firstName: 'Illegal',
           lastName: 'Eval',
@@ -187,6 +235,10 @@ describe('Auth & RBAC Unit Tests', () => {
       await expect(
         authService.register({
           email: 'auditor@test.org',
+          startupName: 'Test Innovations',
+          registrationNumber: 'TEST-REG-001',
+          industry: 'Technology',
+          description: 'Technology solutions for public infrastructure.',
           password: 'Password123!',
           firstName: 'Illegal',
           lastName: 'Audit',
@@ -199,6 +251,10 @@ describe('Auth & RBAC Unit Tests', () => {
       await expect(
         authService.register({
           email: 'founder@aerovantage.io',
+          startupName: 'Test Innovations',
+          registrationNumber: 'TEST-REG-001',
+          industry: 'Technology',
+          description: 'Technology solutions for public infrastructure.',
           password: 'Password123!',
           firstName: 'Duplicate',
           lastName: 'User',

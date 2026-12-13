@@ -1,50 +1,96 @@
-import { IsEmail, IsNotEmpty, IsOptional, IsString, IsUUID, MinLength, IsIn } from 'class-validator';
+import {
+  IsEmail,
+  IsString,
+  IsOptional,
+  IsIn,
+  IsEnum,
+  IsUrl,
+  MinLength,
+  MaxLength,
+  Matches,
+} from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Role } from '@prisma/client';
+import { Role, StartupStage } from '@prisma/client';
 
 export class RegisterDto {
-  @ApiProperty({ example: 'founder@newtech.io', description: 'User login email address' })
-  @IsEmail({}, { message: 'Please provide a valid email address.' })
+  @ApiProperty({ example: 'founder@example.com' })
+  @IsEmail()
+  @MaxLength(255)
   email: string;
 
-  @ApiProperty({ example: 'StrongPassword123!', description: 'Password (min 8 characters)', minLength: 8 })
+  @ApiProperty({ minLength: 8, maxLength: 72 })
   @IsString()
-  @MinLength(8, { message: 'Password must be at least 8 characters long.' })
+  @MinLength(8)
+  @MaxLength(72)
   password: string;
 
-  @ApiProperty({ example: 'Jane', description: 'User first name' })
+  @ApiProperty()
   @IsString()
-  @IsNotEmpty({ message: 'First name is required.' })
+  @Matches(/\S/)
+  @MaxLength(100)
   firstName: string;
 
-  @ApiProperty({ example: 'Doe', description: 'User last name' })
+  @ApiProperty()
   @IsString()
-  @IsNotEmpty({ message: 'Last name is required.' })
+  @Matches(/\S/)
+  @MaxLength(100)
   lastName: string;
 
-  @ApiPropertyOptional({ example: '+1-555-019-9999', description: 'Contact phone number' })
+  @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(50)
   phoneNumber?: string;
 
-  @ApiPropertyOptional({
-    enum: [Role.STARTUP, Role.DEPT],
-    example: Role.STARTUP,
-    description: 'Allowed public roles: STARTUP or DEPT only. ADMIN, EVALUATOR, AUDITOR are prohibited.',
-  })
+  @ApiPropertyOptional({ enum: [Role.STARTUP] })
   @IsOptional()
-  @IsIn([Role.STARTUP, Role.DEPT], {
-    message: 'Public registration only allows STARTUP or DEPT roles.',
+  @IsIn([Role.STARTUP], {
+    message: 'Public registration only allows STARTUP accounts.',
   })
   role?: Role;
 
-  @ApiPropertyOptional({ example: 'b6f2c62c-8519-485a-8b14-97cfa9087cf2', description: 'Department UUID (for DEPT role)' })
-  @IsOptional()
-  @IsUUID('4', { message: 'departmentId must be a valid UUID.' })
-  departmentId?: string;
+  @ApiProperty({ example: 'EcoTech Innovations' })
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(255)
+  startupName: string;
 
-  @ApiPropertyOptional({ example: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', description: 'Startup UUID (for STARTUP role)' })
+  @ApiProperty({ example: 'STARTUP-2026-001' })
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(100)
+  registrationNumber: string;
+
+  @ApiProperty({ example: 'Clean Technology' })
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(100)
+  industry: string;
+
+  @ApiProperty()
+  @IsString()
+  @MinLength(10)
+  @MaxLength(5000)
+  @Matches(/\S/)
+  description: string;
+
+  @ApiPropertyOptional({ enum: StartupStage })
   @IsOptional()
-  @IsUUID('4', { message: 'startupId must be a valid UUID.' })
-  startupId?: string;
+  @IsEnum(StartupStage)
+  stage?: StartupStage;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUrl({
+    protocols: ['http', 'https'],
+    require_protocol: true,
+  })
+  @MaxLength(500)
+  website?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  headquarters?: string;
 }

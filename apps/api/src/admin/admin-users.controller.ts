@@ -1,5 +1,7 @@
 import {
   Controller,
+  Get,
+  Query,
   Patch,
   Post,
   Param,
@@ -37,6 +39,46 @@ export class AdminUsersController {
     private readonly auditService: AuditService,
   ) {}
 
+  @Get()
+  @ApiOperation({ summary: 'List registered users (ADMIN only)' })
+  async listUsers(
+    @Query('status') status?: UserStatus,
+    @Query('role') role?: Role,
+  ) {
+    if (status && !Object.values(UserStatus).includes(status)) {
+      throw new BadRequestException('Invalid user status.');
+    }
+
+    if (role && !Object.values(Role).includes(role)) {
+      throw new BadRequestException('Invalid user role.');
+    }
+
+    const users = await this.prisma.user.findMany({
+      where: {
+        ...(status ? { status } : {}),
+        ...(role ? { role } : {}),
+      },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        phoneNumber: true,
+        role: true,
+        status: true,
+        createdAt: true,
+        startupId: true,
+        departmentId: true,
+        startup: true,
+        department: true,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+
+    return { users, count: users.length };
+  }
+
   @Patch(':id/approve')
   @ApiOperation({ summary: 'Approve a PENDING user (ADMIN only)' })
   @ApiParam({ name: 'id', description: 'User UUID' })
@@ -53,31 +95,76 @@ export class AdminUsersController {
     });
 
     if (!user) {
-      throw new NotFoundException(`User with ID ${id} not found.`);
+      throw new NotFoundException('User not found.');
     }
 
-    const previousStatus = user.status;
-    const newStatus = UserStatus.ACTIVE;
+    if (user.status !== UserStatus.PENDING) {
+      throw new ConflictException(
+        'Only pending accounts can be approved.',
+      );
+    }
 
-    const { entity: updatedUser } = await this.auditService.transitionState({
-      entity: 'User',
-      entityId: id,
-      fromState: previousStatus,
-      toState: newStatus,
-      actorId: adminUser?.id || null,
-      action: 'USER_APPROVED',
-      metadata: {
-        email: user.email,
-        role: user.role,
-        approvedAt: new Date().toISOString(),
-      },
-      updateFn: async (tx) => {
-        return tx.user.update({
-          where: { id },
-          data: { status: newStatus },
-        });
-      },
-    });
+    if (user.role === Role.STARTUP && !user.startupId) {
+      throw new BadRequestException(
+        'Startup profile is missing.',
+      );
+    }
+
+    if (user.role === Role.DEPT && !user.departmentId) {
+      throw new BadRequestException(
+        'Department association is missing.',
+      );
+    }
+
+    const { entity: updatedUser } =
+      await this.auditService.transitionState({
+        entity: 'User',
+        entityId: id,
+        fromState: UserStatus.PENDING,
+        toState: UserStatus.ACTIVE,
+        actorId: adminUser?.id || null,
+        action: 'USER_APPROVED',
+        metadata: {
+          email: user.email,
+          role: user.role,
+          startupId: user.startupId,
+          startupVerified: user.role === Role.STARTUP,
+          approvedAt: new Date().toISOString(),
+        },
+        updateFn: async (tx) => {
+          const result = await tx.user.updateMany({
+            where: {
+              id,
+              status: UserStatus.PENDING,
+              startupId: user.startupId,
+              departmentId: user.departmentId,
+              role: user.role,
+            },
+            data: { status: UserStatus.ACTIVE },
+          });
+
+          if (result.count !== 1) {
+            throw new ConflictException(
+              'Account changed during approval. Please retry.',
+            );
+          }
+
+          if (user.role === Role.STARTUP && user.startupId) {
+            await tx.startup.update({
+              where: { id: user.startupId },
+              data: { verified: true },
+            });
+          }
+
+          return tx.user.findUniqueOrThrow({
+            where: { id },
+            include: {
+              startup: true,
+              department: true,
+            },
+          });
+        },
+      });
 
     return {
       message: 'User approved successfully.',
@@ -108,6 +195,45 @@ export class AdminUsersController {
       throw new BadRequestException(`Invalid status: ${newStatus}`);
     }
 
+    if (user.status === UserStatus.PENDING) {
+      throw new BadRequestException(
+        'Pending accounts must use the approval endpoint.',
+      );
+    }
+
+    if (newStatus === UserStatus.PENDING) {
+      throw new BadRequestException(
+        'Existing accounts cannot return to pending status.',
+      );
+    }
+
+    if (user.id === adminUser?.id) {
+      throw new BadRequestException(
+        'You cannot change your own account status.',
+      );
+    }
+
+    if (user.status === newStatus) {
+      throw new ConflictException(
+        'Account already has this status.',
+      );
+    }
+
+    if (newStatus === UserStatus.ACTIVE &&
+        user.role === Role.STARTUP) {
+      const startup = user.startupId
+        ? await this.prisma.startup.findUnique({
+            where: { id: user.startupId },
+          })
+        : null;
+
+      if (!startup?.verified) {
+        throw new BadRequestException(
+          'Startup must be verified before activation.',
+        );
+      }
+    }
+
     const previousStatus = user.status;
 
     const { entity: updatedUser } = await this.auditService.transitionState({
@@ -122,9 +248,19 @@ export class AdminUsersController {
         role: user.role,
       },
       updateFn: async (tx) => {
-        return tx.user.update({
-          where: { id },
+        const result = await tx.user.updateMany({
+          where: { id, status: previousStatus },
           data: { status: newStatus },
+        });
+
+        if (result.count !== 1) {
+          throw new ConflictException(
+            'Account status changed. Please retry.',
+          );
+        }
+
+        return tx.user.findUniqueOrThrow({
+          where: { id },
         });
       },
     });

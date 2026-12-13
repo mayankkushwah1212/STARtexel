@@ -8,7 +8,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma/prisma.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
-import { Role, UserStatus } from '@prisma/client';
+import { Prisma, Role, UserStatus, StartupStage } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { ConfigService } from '@nestjs/config';
 import { JwtPayload } from './strategies/jwt.strategy';
@@ -27,54 +27,101 @@ export class AuthService {
   }
 
   async register(dto: RegisterDto) {
-    // Public registration only allows STARTUP or DEPT roles
-    if (dto.role && dto.role !== Role.STARTUP && dto.role !== Role.DEPT) {
-      throw new BadRequestException('Public registration only allows STARTUP or DEPT roles.');
+    if (dto.role && dto.role !== Role.STARTUP) {
+      throw new BadRequestException(
+        'Public registration only allows STARTUP accounts.',
+      );
     }
 
-    const targetRole = dto.role || Role.STARTUP;
-    const normalizedEmail = dto.email.toLowerCase().trim();
+    const normalizedEmail = dto.email.trim().toLowerCase();
+    const registrationNumber = dto.registrationNumber.trim().toUpperCase();
 
-    // Check existing email
+    if (Buffer.byteLength(dto.password, 'utf8') > 72) {
+      throw new BadRequestException(
+        'Password must not exceed 72 bytes.',
+      );
+    }
+
+    if (dto.description.trim().length < 10) {
+      throw new BadRequestException(
+        'Startup description must contain at least 10 characters.',
+      );
+    }
+
     const existingUser = await this.prisma.user.findUnique({
       where: { email: normalizedEmail },
     });
 
     if (existingUser) {
-      throw new ConflictException('A user with this email address already exists.');
+      throw new ConflictException(
+        'A user with this email address already exists.',
+      );
     }
 
-    // Hash password with bcrypt (10 rounds)
     const passwordHash = await bcrypt.hash(dto.password, 10);
 
-    // Create user with PENDING status
-    const user = await this.prisma.user.create({
-      data: {
-        email: normalizedEmail,
-        passwordHash,
-        firstName: dto.firstName.trim(),
-        lastName: dto.lastName.trim(),
-        phoneNumber: dto.phoneNumber?.trim() || null,
-        role: targetRole,
-        status: UserStatus.PENDING,
-        departmentId: targetRole === Role.DEPT ? dto.departmentId || null : null,
-        startupId: targetRole === Role.STARTUP ? dto.startupId || null : null,
-      },
-    });
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const startup = await tx.startup.create({
+          data: {
+            name: dto.startupName.trim(),
+            registrationNumber,
+            industry: dto.industry.trim(),
+            description: dto.description.trim(),
+            stage: dto.stage ?? StartupStage.EARLY_STAGE,
+            website: dto.website?.trim() || null,
+            headquarters: dto.headquarters?.trim() || null,
+            verified: false,
+          },
+        });
 
-    // Return sanitized user (never returning passwordHash)
-    return {
-      message: 'Registration successful. Account is pending administrator approval.',
-      user: {
-        id: user.id,
-        email: user.email,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        role: user.role,
-        status: user.status,
-        createdAt: user.createdAt,
-      },
-    };
+        const user = await tx.user.create({
+          data: {
+            email: normalizedEmail,
+            passwordHash,
+            firstName: dto.firstName.trim(),
+            lastName: dto.lastName.trim(),
+            phoneNumber: dto.phoneNumber?.trim() || null,
+            role: Role.STARTUP,
+            status: UserStatus.PENDING,
+            startupId: startup.id,
+            departmentId: null,
+          },
+          select: {
+            id: true,
+            email: true,
+            firstName: true,
+            lastName: true,
+            role: true,
+            status: true,
+            startupId: true,
+            createdAt: true,
+          },
+        });
+
+        return {
+          message:
+            'Registration successful. Account is pending administrator approval.',
+          user,
+          startup: {
+            id: startup.id,
+            name: startup.name,
+            verified: startup.verified,
+          },
+        };
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException(
+          'Email or startup registration number already exists.',
+        );
+      }
+
+      throw error;
+    }
   }
 
   async login(dto: LoginDto) {

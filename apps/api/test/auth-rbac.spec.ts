@@ -5,8 +5,7 @@ import { AppModule } from '../src/app.module';
 import { JwtService } from '@nestjs/jwt';
 import { Role, UserStatus } from '@prisma/client';
 import { PrismaService } from '../src/prisma/prisma.service';
-import * as bcrypt from 'bcrypt';
-import * as crypto from 'crypto';
+import { randomUUID } from 'crypto';
 
 describe('Auth & RBAC (e2e)', () => {
   let app: INestApplication;
@@ -20,125 +19,32 @@ describe('Auth & RBAC (e2e)', () => {
   let evaluatorToken: string;
   let auditorToken: string;
 
-  beforeAll(async () => {
-    const defaultPasswordHash = bcrypt.hashSync('Password123!', 10);
-    const mockUsers = new Map<string, any>();
-    const seeded = [
-      {
-        id: crypto.randomUUID(),
-        email: 'admin@startexel.gov',
-        passwordHash: defaultPasswordHash,
-        firstName: 'Sarah',
-        lastName: 'Jenkins',
-        role: Role.ADMIN,
-        status: UserStatus.ACTIVE,
-      },
-      {
-        id: crypto.randomUUID(),
-        email: 'transport.lead@startexel.gov',
-        passwordHash: defaultPasswordHash,
-        firstName: 'Marcus',
-        lastName: 'Vance',
-        role: Role.DEPT,
-        status: UserStatus.ACTIVE,
-      },
-      {
-        id: crypto.randomUUID(),
-        email: 'founder@aerovantage.io',
-        passwordHash: defaultPasswordHash,
-        firstName: 'Vikram',
-        lastName: 'Patel',
-        role: Role.STARTUP,
-        status: UserStatus.ACTIVE,
-      },
-      {
-        id: crypto.randomUUID(),
-        email: 'evaluator.transport@startexel.org',
-        passwordHash: defaultPasswordHash,
-        firstName: 'Arthur',
-        lastName: 'Pendelton',
-        role: Role.EVALUATOR,
-        status: UserStatus.ACTIVE,
-      },
-      {
-        id: crypto.randomUUID(),
-        email: 'auditor.general@startexel.gov',
-        passwordHash: defaultPasswordHash,
-        firstName: 'Robert',
-        lastName: 'Callahan',
-        role: Role.AUDITOR,
-        status: UserStatus.ACTIVE,
-      },
-    ];
+  function startupDetails() {
+    return {
+      startupName: 'Test Innovations',
+      registrationNumber: `TEST-${randomUUID()}`,
+      industry: 'Technology',
+      description: 'Technology solutions for public infrastructure.',
+    };
+  }
 
-    for (const u of seeded) {
-      mockUsers.set(u.email, { ...u });
+  beforeAll(async () => {
+    const db = new URL(process.env.DATABASE_URL || '');
+
+    if (
+      db.hostname !== '127.0.0.1' ||
+      db.port !== '15432' ||
+      db.pathname !== '/startexel_test'
+    ) {
+      throw new Error(
+        'Refusing to run outside isolated test database'
+      );
     }
 
-    const mockPrisma = {
-      user: {
-        findUnique: jest.fn(async ({ where }) => {
-          if (where.id) {
-            for (const u of mockUsers.values()) {
-              if (u.id === where.id) return { ...u };
-            }
-            return null;
-          }
-          if (where.email) {
-            return mockUsers.get(where.email.toLowerCase().trim()) || null;
-          }
-          return null;
-        }),
-        create: jest.fn(async ({ data }) => {
-          const user = {
-            id: crypto.randomUUID(),
-            createdAt: new Date(),
-            updatedAt: new Date(),
-            ...data,
-          };
-          mockUsers.set(user.email, user);
-          return { ...user };
-        }),
-        update: jest.fn(async ({ where, data }) => {
-          for (const u of mockUsers.values()) {
-            if (u.id === where.id) {
-              Object.assign(u, data);
-              return { ...u };
-            }
-          }
-          throw new Error('User not found');
-        }),
-        deleteMany: jest.fn(async ({ where }) => {
-          if (where?.email?.contains) {
-            for (const [email] of mockUsers.entries()) {
-              if (email.includes(where.email.contains)) {
-                mockUsers.delete(email);
-              }
-            }
-          }
-          return { count: 1 };
-        }),
-      },
-      auditLog: {
-        create: jest.fn(async ({ data }) => ({ id: crypto.randomUUID(), ...data })),
-        findFirst: jest.fn(async () => null),
-      },
-      $executeRawUnsafe: jest.fn(async () => 1),
-      $queryRawUnsafe: jest.fn(async () => []),
-      $transaction: jest.fn(async (callback) => {
-        if (typeof callback === 'function') {
-          return callback(mockPrisma);
-        }
-        return callback;
-      }),
-    };
-
-    const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
-    })
-      .overrideProvider(PrismaService)
-      .useValue(mockPrisma)
-      .compile();
+    const moduleFixture: TestingModule =
+      await Test.createTestingModule({
+        imports: [AppModule],
+      }).compile();
 
     app = moduleFixture.createNestApplication();
     app.useGlobalPipes(
@@ -151,7 +57,7 @@ describe('Auth & RBAC (e2e)', () => {
     await app.init();
 
     jwtService = moduleFixture.get<JwtService>(JwtService);
-    prisma = mockPrisma;
+    prisma = moduleFixture.get(PrismaService);
 
     // Login with seeded demo accounts to obtain tokens
     const adminRes = await request(app.getHttpServer())
@@ -181,10 +87,7 @@ describe('Auth & RBAC (e2e)', () => {
   });
 
   afterAll(async () => {
-    // Clean up any test users created during test runs
-    await prisma.user.deleteMany({
-      where: { email: { contains: 'test-runner' } },
-    });
+    // Disposable database is removed by test-isolated.sh.
     await app.close();
   });
 
@@ -196,6 +99,7 @@ describe('Auth & RBAC (e2e)', () => {
       const res = await request(app.getHttpServer())
         .post('/auth/register')
         .send({
+          ...startupDetails(),
           email: 'test-runner-admin@example.com',
           password: 'Password123!',
           firstName: 'Illegal',
@@ -204,13 +108,14 @@ describe('Auth & RBAC (e2e)', () => {
         });
 
       expect(res.status).toBe(400);
-      expect(res.body.message).toContain('Public registration only allows STARTUP or DEPT roles.');
+      expect(res.body.message).toContain('Public registration only allows STARTUP accounts.');
     });
 
     it('should reject registration if user tries to choose EVALUATOR or AUDITOR', async () => {
       const resEval = await request(app.getHttpServer())
         .post('/auth/register')
         .send({
+          ...startupDetails(),
           email: 'test-runner-eval@example.com',
           password: 'Password123!',
           firstName: 'Illegal',
@@ -222,6 +127,7 @@ describe('Auth & RBAC (e2e)', () => {
       const resAudit = await request(app.getHttpServer())
         .post('/auth/register')
         .send({
+          ...startupDetails(),
           email: 'test-runner-audit@example.com',
           password: 'Password123!',
           firstName: 'Illegal',
@@ -231,10 +137,29 @@ describe('Auth & RBAC (e2e)', () => {
       expect(resAudit.status).toBe(400);
     });
 
+    it('rejects public DEPT registration', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/auth/register')
+        .send({
+          ...startupDetails(),
+          email: `test-runner-dept-${randomUUID()}@example.com`,
+          password: 'Password123!',
+          firstName: 'Test',
+          lastName: 'Officer',
+          role: 'DEPT',
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain(
+        'Public registration only allows STARTUP accounts.',
+      );
+    });
+
     it('should reject registration if password is under 8 characters', async () => {
       const res = await request(app.getHttpServer())
         .post('/auth/register')
         .send({
+          ...startupDetails(),
           email: 'test-runner-shortpwd@example.com',
           password: 'short',
           firstName: 'Short',
@@ -250,6 +175,7 @@ describe('Auth & RBAC (e2e)', () => {
       const res = await request(app.getHttpServer())
         .post('/auth/register')
         .send({
+          ...startupDetails(),
           email,
           password: 'Password123!',
           firstName: 'Jane',
@@ -257,6 +183,9 @@ describe('Auth & RBAC (e2e)', () => {
           role: 'STARTUP',
         });
 
+      if (res.status !== 201) {
+        console.error('Registration failure:', res.status, JSON.stringify(res.body));
+      }
       expect(res.status).toBe(201);
       expect(res.body.user).toBeDefined();
       expect(res.body.user.email).toBe(email);
@@ -279,13 +208,19 @@ describe('Auth & RBAC (e2e)', () => {
       const regRes = await request(app.getHttpServer())
         .post('/auth/register')
         .send({
+          ...startupDetails(),
           email: pendingEmail,
           password: 'Password123!',
           firstName: 'Bob',
           lastName: 'Pending',
           role: 'STARTUP',
         });
+      if (regRes.status !== 201) {
+        console.error('Registration failure:', regRes.status, JSON.stringify(regRes.body));
+      }
+      expect(regRes.status).toBe(201);
       pendingUserId = regRes.body.user.id;
+      expect(regRes.body.startup.verified).toBe(false);
     });
 
     it('should reject login for a user with status PENDING', async () => {
@@ -298,6 +233,37 @@ describe('Auth & RBAC (e2e)', () => {
 
       expect(res.status).toBe(401);
       expect(res.body.message).toContain('Your account is pending administrator approval.');
+    });
+
+    it('blocks direct activation of pending accounts', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(`/admin/users/${pendingUserId}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'ACTIVE' });
+
+      expect(res.status).toBe(400);
+    });
+
+    it('allows only admin to list pending users', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/admin/users?status=PENDING')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+
+      expect(res.body.users.some(
+        (user: any) => user.id === pendingUserId,
+      )).toBe(true);
+
+      expect(res.body.users.every(
+        (user: any) => user.passwordHash === undefined,
+      )).toBe(true);
+
+      const forbidden = await request(app.getHttpServer())
+        .get('/admin/users')
+        .set('Authorization', `Bearer ${startupToken}`);
+
+      expect(forbidden.status).toBe(403);
     });
 
     it('should forbid non-ADMIN users from approving a user', async () => {
@@ -315,7 +281,24 @@ describe('Auth & RBAC (e2e)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.user.status).toBe(UserStatus.ACTIVE);
+      expect(res.body.user.startup.verified).toBe(true);
+
+      const stored = await prisma.user.findUnique({
+        where: { id: pendingUserId },
+        include: { startup: true },
+      });
+
+      expect(stored.startup.verified).toBe(true);
+      expect(stored.status).toBe(UserStatus.ACTIVE);
       expect(res.body.user.passwordHash).toBeUndefined();
+    });
+
+    it('rejects repeated approval', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(`/admin/users/${pendingUserId}/approve`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(409);
     });
 
     it('should allow the newly approved user to log in and receive an accessToken', async () => {
