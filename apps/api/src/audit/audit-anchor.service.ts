@@ -58,6 +58,7 @@ export class AuditAnchorService implements OnModuleInit, OnModuleDestroy {
   private bucketReady = false;
   private pollTimer: NodeJS.Timeout | null = null;
   private activeFlush: Promise<void> | null = null;
+  private flushRequested = false;
 
   constructor(private readonly prisma: PrismaService) {
     const endpoint =
@@ -400,17 +401,28 @@ export class AuditAnchorService implements OnModuleInit, OnModuleDestroy {
    * Safe to call after any transaction commits; errors never propagate to business callers.
    */
   async flushPendingBestEffort(): Promise<void> {
+    this.flushRequested = true;
+
     if (this.activeFlush) {
       return this.activeFlush;
     }
 
-    this.activeFlush = this.runFlushLoop()
-      .catch((err) => {
-        this.logger.warn(`Outbox anchor flush interrupted: ${err?.message || err}`);
-      })
-      .finally(() => {
+    this.activeFlush = (async () => {
+      try {
+        while (this.flushRequested) {
+          this.flushRequested = false;
+          try {
+            await this.runFlushLoop();
+          } catch (err: any) {
+            this.logger.warn(
+              `Outbox anchor flush interrupted: ${err?.message || err}`,
+            );
+          }
+        }
+      } finally {
         this.activeFlush = null;
-      });
+      }
+    })();
 
     return this.activeFlush;
   }

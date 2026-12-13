@@ -371,7 +371,7 @@ export class PilotsService {
         pilotId: pilot.id,
         title: milestone.title,
         orderIndex: milestone.orderIndex,
-        dueDate: milestone.dueDate,
+        dueDate: milestone.dueDate.toISOString(),
         disbursementAmount: milestone.disbursementAmount ? Number(milestone.disbursementAmount) : null,
       },
     });

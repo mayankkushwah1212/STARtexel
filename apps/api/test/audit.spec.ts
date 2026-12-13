@@ -17,6 +17,34 @@ import { execSync } from 'child_process';
 import * as crypto from 'crypto';
 import * as path from 'path';
 
+
+function getTestPostgresContainer(): string {
+  const container = process.env.TEST_POSTGRES_CONTAINER;
+
+  if (container !== 'startexel-test-postgres-1') {
+    throw new Error('Unsafe PostgreSQL test container.');
+  }
+
+  return container;
+}
+
+function getPostgresOwner(): string {
+  const url = process.env.DIRECT_URL;
+
+  if (!url) {
+    throw new Error('DIRECT_URL is not set.');
+  }
+
+  const username = decodeURIComponent(new URL(url).username);
+
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(username)) {
+    throw new Error('Invalid PostgreSQL owner username.');
+  }
+
+  return username;
+}
+
+
 function createTestS3Client(): S3Client {
   return new S3Client({
     endpoint: process.env.AUDIT_ANCHOR_ENDPOINT || process.env.MINIO_ENDPOINT || 'http://localhost:9000',
@@ -184,6 +212,51 @@ describe('AuditService & Cryptographic Chain Verification', () => {
     expect(verifyResult.latestHash).toBe(entry.hash);
   });
 
+
+  it('should normalize Date payloads before hashing and persistence', async () => {
+    const dueDate = new Date('2027-06-30T12:00:00.000Z');
+
+    const entry = await auditService.record({
+      action: 'DATE_SERIALIZATION_REGRESSION',
+      entity: 'AuditTest',
+      entityId: 'DATE-TEST-001',
+      payload: {
+        dueDate,
+        nested: {
+          timestamp: dueDate,
+        },
+        dates: [dueDate],
+      },
+    });
+
+    const stored = await prisma.auditLog.findUniqueOrThrow({
+      where: { id: entry.id },
+    });
+
+    expect(stored.payload).toEqual({
+      dueDate: dueDate.toISOString(),
+      nested: {
+        timestamp: dueDate.toISOString(),
+      },
+      dates: [dueDate.toISOString()],
+    });
+
+    const dataToHash = `${stored.prevHash}|SYSTEM|${stored.action}|${stored.entity}|${stored.entityId}|${canonicalJsonStringify(stored.payload)}|${stored.createdAt.toISOString()}`;
+
+    const expectedHash = crypto
+      .createHash('sha256')
+      .update(dataToHash)
+      .digest('hex');
+
+    expect(stored.hash).toBe(expectedHash);
+
+    const result = await auditService.verifyChain();
+
+    expect(result.valid).toBe(true);
+    expect(result.status).toBe('VERIFIED');
+    expect(result.latestHash).toBe(stored.hash);
+  });
+
   it('should call audit log on every state transition inside a DB transaction', async () => {
     const testUser = await prisma.user.create({
       data: {
@@ -269,6 +342,87 @@ describe('AuditService & Cryptographic Chain Verification', () => {
     expect(verifyAfterCommit.latestHash).toBe(committedRecord.hash);
   });
 
+  it('should prevent referenced audit actor deletion and ID mutation', async () => {
+    const before = await prisma.auditLog.findFirstOrThrow({
+      where: { actorId: { not: null } },
+      orderBy: { seq: 'asc' },
+    });
+
+    const actorId = before.actorId!;
+
+    const constraints = await prisma.$queryRaw<
+      Array<{ deleteAction: string; updateAction: string; validated: boolean }>
+    >`
+      SELECT
+        confdeltype::text AS "deleteAction",
+        confupdtype::text AS "updateAction",
+        convalidated AS "validated"
+      FROM pg_constraint
+      WHERE conname = 'audit_logs_actor_id_fkey'
+        AND conrelid = 'public.audit_logs'::regclass
+        AND contype = 'f'
+    `;
+
+    expect(constraints).toEqual([
+      {
+        deleteAction: 'r',
+        updateAction: 'r',
+        validated: true,
+      },
+    ]);
+
+
+    const actorBefore = await prisma.user.findUniqueOrThrow({
+      where: { id: actorId },
+    });
+
+    // Deleting a referenced actor must fail.
+    await expect(
+      prisma.user.delete({
+        where: { id: actorId },
+      }),
+    ).rejects.toMatchObject({ code: 'P2003' });
+
+    // Changing a referenced actor ID must fail.
+    await expect(
+      prisma.user.update({
+        where: { id: actorId },
+        data: {
+          id: '98765432-1234-4321-8765-123456789abc',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'P2003' });
+
+    // Account status changes must remain possible.
+    try {
+      const updated = await prisma.user.update({
+        where: { id: actorId },
+        data: { status: 'INACTIVE' },
+      });
+
+      expect(updated.status).toBe('INACTIVE');
+    } finally {
+      await prisma.user.update({
+        where: { id: actorId },
+        data: { status: actorBefore.status },
+      });
+    }
+
+    // Historical audit record must remain unchanged.
+    const after = await prisma.auditLog.findUniqueOrThrow({
+      where: { id: before.id },
+    });
+
+    expect(after).toEqual(before);
+
+    await auditService.flushPendingAnchors();
+
+    const verification = await auditService.verifyChain();
+
+    expect(verification.valid).toBe(true);
+    expect(verification.status).toBe('VERIFIED');
+  });
+
   it('should enforce revoked UPDATE/DELETE on audit_logs and DELETE/immutable-column UPDATE restrictions on audit_anchor_outbox', async () => {
     const appendTest = await auditService.record({
       action: 'APP_USER_APPEND_PERMITTED',
@@ -308,6 +462,49 @@ describe('AuditService & Cryptographic Chain Verification', () => {
 
     const check = await auditService.verifyChain();
     expect(check.valid).toBe(true);
+  });
+
+  it('should rerun the anchor flush when another request arrives during an active flush', async () => {
+    const anchorService = new AuditAnchorService(prisma as any);
+
+    let releaseFirstFlush!: () => void;
+    let notifyFirstFlushStarted!: () => void;
+
+    const firstFlushGate = new Promise<void>((resolve) => {
+      releaseFirstFlush = resolve;
+    });
+
+    const firstFlushStarted = new Promise<void>((resolve) => {
+      notifyFirstFlushStarted = resolve;
+    });
+
+    const flushSpy = jest
+      .spyOn(anchorService as any, 'runFlushLoop')
+      .mockImplementationOnce(async () => {
+        notifyFirstFlushStarted();
+        await firstFlushGate;
+      })
+      .mockResolvedValue(undefined);
+
+    try {
+      const first = anchorService.flushPendingBestEffort();
+
+      await firstFlushStarted;
+
+      const second = anchorService.flushPendingBestEffort();
+
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+
+      releaseFirstFlush();
+
+      await Promise.all([first, second]);
+
+      expect(flushSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseFirstFlush();
+      await anchorService.onModuleDestroy();
+      flushSpy.mockRestore();
+    }
   });
 
   it('should handle 20 concurrent record() calls alongside concurrent verifyChain() calls', async () => {
@@ -465,10 +662,22 @@ describe('AuditService & Cryptographic Chain Verification', () => {
     let isoAuditService: AuditService;
 
     const buildDbUrl = (dbName: string, useOwner: boolean) => {
-      const base = new URL(
-        (useOwner ? process.env.DIRECT_URL : process.env.DATABASE_URL) ||
-          'postgresql://postgres:postgres@localhost:5432/startexel?schema=public',
-      );
+      const sourceUrl = useOwner
+        ? process.env.DIRECT_URL
+        : process.env.DATABASE_URL;
+
+      if (!sourceUrl) {
+        throw new Error('Missing isolated database URL.');
+      }
+
+      const base = new URL(sourceUrl);
+
+      if (
+        base.hostname !== '127.0.0.1' ||
+        base.port !== '15432'
+      ) {
+        throw new Error('Unsafe isolated database connection.');
+      }
       base.pathname = `/${dbName}`;
       return base.toString();
     };
@@ -486,11 +695,11 @@ describe('AuditService & Cryptographic Chain Verification', () => {
       const appIsoUrl = buildDbUrl(isoDbName, false);
 
       execSync(
-        `docker exec startexel-postgres psql -U postgres -c "CREATE DATABASE ${isoDbName};"`,
+        `docker exec ${getTestPostgresContainer()} psql -U ${getPostgresOwner()} -d postgres -c "CREATE DATABASE ${isoDbName};"`,
         { stdio: 'pipe' },
       );
       execSync(
-        `docker exec startexel-postgres psql -U postgres -c "GRANT CONNECT ON DATABASE ${isoDbName} TO startexel_app;"`,
+        `docker exec ${getTestPostgresContainer()} psql -U ${getPostgresOwner()} -d postgres -c "GRANT CONNECT ON DATABASE ${isoDbName} TO startexel_app;"`,
         { stdio: 'pipe' },
       );
       execSync('npx prisma migrate deploy', {
@@ -535,7 +744,7 @@ describe('AuditService & Cryptographic Chain Verification', () => {
       await cleanupDisposableBucket(isoS3, isoBucket);
       try {
         execSync(
-          `docker exec startexel-postgres psql -U postgres -c "DROP DATABASE IF EXISTS ${isoDbName} WITH (FORCE);"`,
+          `docker exec ${getTestPostgresContainer()} psql -U ${getPostgresOwner()} -d postgres -c "DROP DATABASE IF EXISTS ${isoDbName} WITH (FORCE);"`,
           { stdio: 'pipe' },
         );
       } catch {
@@ -847,11 +1056,11 @@ describe('AuditService & Cryptographic Chain Verification', () => {
       let bfPrisma: PrismaClient | null = null;
       try {
         execSync(
-          `docker exec startexel-postgres psql -U postgres -c "CREATE DATABASE ${backfillDb};"`,
+          `docker exec ${getTestPostgresContainer()} psql -U ${getPostgresOwner()} -d postgres -c "CREATE DATABASE ${backfillDb};"`,
           { stdio: 'pipe' },
         );
         execSync(
-          `docker exec startexel-postgres psql -U postgres -c "GRANT CONNECT ON DATABASE ${backfillDb} TO startexel_app;"`,
+          `docker exec ${getTestPostgresContainer()} psql -U ${getPostgresOwner()} -d postgres -c "GRANT CONNECT ON DATABASE ${backfillDb} TO startexel_app;"`,
           { stdio: 'pipe' },
         );
 
@@ -861,11 +1070,11 @@ describe('AuditService & Cryptographic Chain Verification', () => {
         const m3 = path.join(apiRoot, 'prisma', 'migrations', '20261204220500_audit_seq_and_outbox', 'migration.sql');
 
         execSync(
-          `docker exec -i startexel-postgres psql -v ON_ERROR_STOP=1 -U postgres -d ${backfillDb}`,
+          `docker exec -i ${getTestPostgresContainer()} psql -v ON_ERROR_STOP=1 -U ${getPostgresOwner()} -d ${backfillDb}`,
           { input: require('fs').readFileSync(m1, 'utf-8'), stdio: ['pipe', 'pipe', 'pipe'] },
         );
         execSync(
-          `docker exec -i startexel-postgres psql -v ON_ERROR_STOP=1 -U postgres -d ${backfillDb}`,
+          `docker exec -i ${getTestPostgresContainer()} psql -v ON_ERROR_STOP=1 -U ${getPostgresOwner()} -d ${backfillDb}`,
           { input: require('fs').readFileSync(m2, 'utf-8'), stdio: ['pipe', 'pipe', 'pipe'] },
         );
 
@@ -888,13 +1097,13 @@ describe('AuditService & Cryptographic Chain Verification', () => {
           ('${id3}', 'ACT3', 'E', '3', '${p}'::jsonb, '${h2}', '${h3}', '${t3.toISOString()}');
         `;
         execSync(
-          `docker exec -i startexel-postgres psql -v ON_ERROR_STOP=1 -U postgres -d ${backfillDb}`,
+          `docker exec -i ${getTestPostgresContainer()} psql -v ON_ERROR_STOP=1 -U ${getPostgresOwner()} -d ${backfillDb}`,
           { input: insertSql, stdio: ['pipe', 'pipe', 'pipe'] },
         );
 
         // Apply the seq & outbox migration
         execSync(
-          `docker exec -i startexel-postgres psql -v ON_ERROR_STOP=1 -U postgres -d ${backfillDb}`,
+          `docker exec -i ${getTestPostgresContainer()} psql -v ON_ERROR_STOP=1 -U ${getPostgresOwner()} -d ${backfillDb}`,
           { input: require('fs').readFileSync(m3, 'utf-8'), stdio: ['pipe', 'pipe', 'pipe'] },
         );
 
@@ -916,7 +1125,7 @@ describe('AuditService & Cryptographic Chain Verification', () => {
         if (bfPrisma) await bfPrisma.$disconnect();
         try {
           execSync(
-            `docker exec startexel-postgres psql -U postgres -c "DROP DATABASE IF EXISTS ${backfillDb} WITH (FORCE);"`,
+            `docker exec ${getTestPostgresContainer()} psql -U ${getPostgresOwner()} -d postgres -c "DROP DATABASE IF EXISTS ${backfillDb} WITH (FORCE);"`,
             { stdio: 'pipe' },
           );
         } catch {}
