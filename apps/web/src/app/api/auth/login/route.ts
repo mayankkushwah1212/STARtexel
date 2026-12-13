@@ -1,6 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifySameOriginCsrf } from '@/lib/security';
 
 export async function POST(request: NextRequest) {
+  const csrf = verifySameOriginCsrf(request);
+
+  if (!csrf.ok) {
+    return NextResponse.json(
+      { message: csrf.reason },
+      { status: 403 },
+    );
+  }
+
   try {
     const body = await request.json();
     const { email, password } = body;

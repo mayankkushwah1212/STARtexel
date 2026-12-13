@@ -10,6 +10,7 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  NotFoundException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam } from '@nestjs/swagger';
 import { ProblemsService } from './problems.service';
@@ -48,13 +49,31 @@ export class ProblemsController {
     return this.problemsService.findAll(query);
   }
 
+  @Get('manage')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN, Role.DEPT)
+  @ApiBearerAuth('JWT-auth')
+  @ApiOperation({ summary: 'List challenges in the authorized management workspace' })
+  async findManaged(
+    @Query() query: QueryProblemsDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.problemsService.findAll(query, user);
+  }
+
   @Get(':idOrSlug')
   @ApiOperation({ summary: 'Get problem challenge details by UUID or URL slug' })
   @ApiParam({ name: 'idOrSlug', description: 'Problem UUID or slug' })
   @ApiResponse({ status: 200, description: 'Problem challenge details' })
   @ApiResponse({ status: 404, description: 'Problem challenge not found' })
   async findOne(@Param('idOrSlug') idOrSlug: string) {
-    return this.problemsService.findById(idOrSlug);
+    const problem = await this.problemsService.findById(idOrSlug);
+
+    if (problem.status === 'DRAFT') {
+      throw new NotFoundException('Problem challenge not found.');
+    }
+
+    return problem;
   }
 
   @Patch(':id')

@@ -190,14 +190,130 @@ describe('Problems & Proposals CRUD, RBAC & State Machines', () => {
       expect(res.body.page).toBe(1);
     });
 
-    it('Public / unauthenticated users can get problem details by ID or slug', async () => {
+    it('Public users cannot access draft challenges by ID or slug', async () => {
+      const draft = await prisma.problem.findUniqueOrThrow({
+        where: { id: createdProblemId },
+      });
+
+      expect(draft.status).toBe(ProblemStatus.DRAFT);
+
+      await request(app.getHttpServer())
+        .get(`/problems/${draft.id}`)
+        .expect(404);
+
+      await request(app.getHttpServer())
+        .get(`/problems/${draft.slug}`)
+        .expect(404);
+    });
+
+    it('Public users cannot list draft challenges', async () => {
       const res = await request(app.getHttpServer())
-        .get(`/problems/${createdProblemId}`)
+        .get('/problems')
         .expect(200);
 
-      expect(res.body.id).toBe(createdProblemId);
-      expect(res.body.department).toBeDefined();
-      expect(res.body.createdBy).toBeDefined();
+      expect(res.body.items.every(
+        (item: any) => item.status !== ProblemStatus.DRAFT
+      )).toBe(true);
+
+      await request(app.getHttpServer())
+        .get('/problems?status=DRAFT')
+        .expect(403);
+    });
+
+    it('Public users can access published challenges by ID and slug', async () => {
+      const published = await prisma.problem.findFirstOrThrow({
+        where: { status: ProblemStatus.PUBLISHED },
+      });
+
+      for (const identifier of [published.id, published.slug]) {
+        const res = await request(app.getHttpServer())
+          .get(`/problems/${identifier}`)
+          .expect(200);
+
+        expect(res.body.id).toBe(published.id);
+        expect(res.body.department).toBeDefined();
+        expect(res.body.createdBy).toBeDefined();
+      }
+    });
+
+    it('DEPT cannot create a challenge for another department', async () => {
+      await request(app.getHttpServer())
+        .post('/problems')
+        .set('Authorization', `Bearer ${deptTransitToken}`)
+        .send({
+          title: 'Unauthorized Cross Department Challenge',
+          description: 'This challenge must be rejected by department ownership validation.',
+          category: 'Testing',
+          departmentId: deptWaterId,
+          status: ProblemStatus.DRAFT,
+        })
+        .expect(403);
+    });
+
+    it('DEPT cannot publish another department draft', async () => {
+      await request(app.getHttpServer())
+        .patch(`/problems/${createdProblemId}/status`)
+        .set('Authorization', `Bearer ${deptWaterToken}`)
+        .send({ status: ProblemStatus.PUBLISHED })
+        .expect(403);
+
+      const problem = await prisma.problem.findUniqueOrThrow({
+        where: { id: createdProblemId },
+      });
+
+      expect(problem.status).toBe(ProblemStatus.DRAFT);
+    });
+
+    it('Management listing requires authentication', async () => {
+      await request(app.getHttpServer())
+        .get('/problems/manage')
+        .expect(401);
+    });
+
+    it('Management listing rejects STARTUP, EVALUATOR and AUDITOR roles', async () => {
+      for (const token of [
+        startupAeroToken,
+        evaluatorToken,
+        auditorToken,
+      ]) {
+        await request(app.getHttpServer())
+          .get('/problems/manage')
+          .set('Authorization', `Bearer ${token}`)
+          .expect(403);
+      }
+    });
+
+    it('Owning DEPT can list its private draft challenges', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/problems/manage?status=DRAFT')
+        .set('Authorization', `Bearer ${deptTransitToken}`)
+        .expect(200);
+
+      expect(res.body.items.some(
+        (item: any) => item.id === createdProblemId
+      )).toBe(true);
+
+      expect(res.body.items.every(
+        (item: any) => item.departmentId === deptTransitId
+      )).toBe(true);
+    });
+
+    it('DEPT cannot access another department management listing', async () => {
+      await request(app.getHttpServer())
+        .get(`/problems/manage?departmentId=${deptWaterId}`)
+        .set('Authorization', `Bearer ${deptTransitToken}`)
+        .expect(403);
+    });
+
+    it('ADMIN can access private drafts through management listing', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/problems/manage?status=DRAFT')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+
+      expect(res.body.items.some(
+        (item: any) => item.id === createdProblemId
+      )).toBe(true);
     });
 
     it('Owning DEPT user can update problem details', async () => {

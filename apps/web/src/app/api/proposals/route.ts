@@ -1,3 +1,4 @@
+import { proposalRequest } from "@/lib/proposal-api";
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession, getSessionToken } from '@/lib/auth';
 import { verifySameOriginCsrf } from '@/lib/security';
@@ -203,4 +204,45 @@ export async function POST(request: NextRequest) {
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+export async function GET(request: NextRequest) {
+  const query = new URLSearchParams();
+  const params = request.nextUrl.searchParams;
+
+  const statuses = [
+    "DRAFT", "SUBMITTED", "UNDER_REVIEW", "SHORTLISTED",
+    "ACCEPTED", "REJECTED", "WITHDRAWN"
+  ];
+
+  const status = params.get("status");
+
+  if (status && !statuses.includes(status)) {
+    return NextResponse.json(
+      { message: "Invalid status filter." },
+      { status: 400 }
+    );
+  }
+
+  if (status) query.set("status", status);
+
+  for (const key of ["page", "limit"]) {
+    const value = params.get(key);
+
+    if (value !== null) {
+      const number = Number(value);
+
+      if (!Number.isSafeInteger(number) || number < 1 ||
+          (key === "limit" && number > 100)) {
+        return NextResponse.json(
+          { message: "Invalid pagination." },
+          { status: 400 }
+        );
+      }
+
+      query.set(key, String(number));
+    }
+  }
+
+  return proposalRequest("/proposals?" + query.toString());
 }

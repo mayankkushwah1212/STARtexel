@@ -36,6 +36,18 @@ export class ProblemsService {
   async create(dto: CreateProblemDto, currentUser: any) {
     let departmentId = dto.departmentId;
 
+    if (currentUser.role === Role.DEPT) {
+      if (!currentUser.departmentId) {
+        throw new ForbiddenException('Department association required.');
+      }
+
+      if (departmentId && departmentId !== currentUser.departmentId) {
+        throw new ForbiddenException('Cannot create challenges for another department.');
+      }
+
+      departmentId = currentUser.departmentId;
+    }
+
     if (!departmentId) {
       if (currentUser?.departmentId) {
         departmentId = currentUser.departmentId;
@@ -110,15 +122,35 @@ export class ProblemsService {
     return problem;
   }
 
-  async findAll(query: QueryProblemsDto) {
+  async findAll(query: QueryProblemsDto, currentUser?: any) {
     const page = query.page || 1;
     const limit = query.limit || 10;
     const skip = (page - 1) * limit;
 
     const where: any = {};
 
-    if (query.status) {
-      where.status = query.status;
+    if (!currentUser) {
+      where.status = query.status || { not: 'DRAFT' };
+
+      if (query.status === 'DRAFT') {
+        throw new ForbiddenException('Draft challenges are private.');
+      }
+    } else {
+      if (currentUser.role === Role.DEPT) {
+        if (!currentUser.departmentId) {
+          throw new ForbiddenException('Department association required.');
+        }
+
+        if (query.departmentId && query.departmentId !== currentUser.departmentId) {
+          throw new ForbiddenException('Cannot access another department workspace.');
+        }
+
+        where.departmentId = currentUser.departmentId;
+      }
+
+      if (query.status) {
+        where.status = query.status;
+      }
     }
     if (query.category) {
       where.category = { contains: query.category, mode: 'insensitive' };
@@ -229,6 +261,14 @@ export class ProblemsService {
 
   async transitionStatus(id: string, dto: ProblemStatusTransitionDto, currentUser: any) {
     const problem = await this.findById(id);
+
+    if (
+      currentUser.role !== Role.ADMIN &&
+      (!currentUser.departmentId ||
+        problem.departmentId !== currentUser.departmentId)
+    ) {
+      throw new ForbiddenException('Cannot change another department challenge.');
+    }
 
     // Validate state machine rule from DESIGN.md
     validateProblemTransition(problem.status, dto.status);

@@ -52,7 +52,25 @@ export class ProcurementsService {
     }
 
     const departmentId = currentUser.role === Role.DEPT ? currentUser.departmentId : (dto.departmentId || pilot.departmentId);
-    const startupId = dto.startupId || pilot.startupId;
+    if (dto.startupId && dto.startupId !== pilot.startupId) {
+      throw new BadRequestException(
+        'Contract startup must match the linked pilot startup.',
+      );
+    }
+
+    if (dto.departmentId && dto.departmentId !== pilot.departmentId) {
+      throw new BadRequestException(
+        'Contract department must match the linked pilot department.',
+      );
+    }
+
+    const startupId = pilot.startupId;
+
+    if (!(new Date(dto.endDate) > new Date(dto.startDate))) {
+      throw new BadRequestException(
+        'Contract end date must follow its start date.',
+      );
+    }
 
     // Verify department exists
     const dept = await this.prisma.department.findUnique({
@@ -75,7 +93,13 @@ export class ProcurementsService {
     const count = await this.prisma.procurement.count();
     const contractNumber = `PROC-${year}-${String(count + 1).padStart(4, '0')}`;
 
-    const initialStatus = dto.status || ProcurementStatus.DRAFT;
+    if (dto.status && dto.status !== ProcurementStatus.DRAFT) {
+      throw new BadRequestException(
+        'New procurement contracts must start in DRAFT status.',
+      );
+    }
+
+    const initialStatus = ProcurementStatus.DRAFT;
 
     const procurement = await this.prisma.procurement.create({
       data: {
@@ -103,7 +127,7 @@ export class ProcurementsService {
     // Record contract creation in cryptographic audit trail
     await this.auditService.record({
       actorId: currentUser.id,
-      action: initialStatus === ProcurementStatus.PENDING_APPROVAL ? 'CONTRACT_SUBMITTED' : 'CONTRACT_DRAFTED',
+      action: 'CONTRACT_DRAFTED',
       entity: 'Procurement',
       entityId: procurement.id,
       payload: {
@@ -275,7 +299,11 @@ export class ProcurementsService {
       }
     } else {
       // PENDING_APPROVAL, APPROVED, FULFILLED, TERMINATED are government decisions
-      if (currentUser.role !== Role.ADMIN && procurement.departmentId !== currentUser.departmentId) {
+      if (
+        currentUser.role !== Role.ADMIN &&
+        (currentUser.role !== Role.DEPT ||
+          procurement.departmentId !== currentUser.departmentId)
+      ) {
         throw new ForbiddenException('Only department officers or administrators can authorize contract state transitions.');
       }
     }

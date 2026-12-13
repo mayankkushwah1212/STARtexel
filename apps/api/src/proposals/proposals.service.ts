@@ -175,6 +175,10 @@ export class ProposalsService {
   }
 
   async findAll(query: QueryProposalsDto, currentUser: any) {
+    if (currentUser.role === Role.DEPT && !currentUser.departmentId) {
+      throw new ForbiddenException('Department association is required.');
+    }
+
     const page = query.page || 1;
     const limit = query.limit || 10;
     const skip = (page - 1) * limit;
@@ -345,6 +349,13 @@ export class ProposalsService {
       }
     }
 
+    if (
+      currentUser.role === Role.EVALUATOR &&
+      dto.status === ProposalStatus.WITHDRAWN
+    ) {
+      throw new ForbiddenException('Evaluators cannot withdraw startup proposals.');
+    }
+
     const fromState = proposal.status;
     const toState = dto.status;
 
@@ -365,9 +376,22 @@ export class ProposalsService {
         actorRole: currentUser?.role,
       },
       updateFn: async (tx) => {
-        return tx.proposal.update({
-          where: { id: proposal.id },
+        const result = await tx.proposal.updateMany({
+          where: {
+            id: proposal.id,
+            status: fromState,
+          },
           data: { status: toState },
+        });
+
+        if (result.count !== 1) {
+          throw new ConflictException(
+            'Proposal status changed concurrently. Refresh and retry.',
+          );
+        }
+
+        return tx.proposal.findUniqueOrThrow({
+          where: { id: proposal.id },
           include: {
             startup: { select: { id: true, name: true } },
             problem: { select: { id: true, title: true, code: true } },

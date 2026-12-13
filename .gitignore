@@ -66,3 +66,5 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+apps/web/.next-dev/

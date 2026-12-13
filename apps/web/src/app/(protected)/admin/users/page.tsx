@@ -1,0 +1,15 @@
+import { redirect } from "next/navigation";
+import { getSession } from "@/lib/auth";
+import AdminUsersPanel from "@/components/AdminUsersPanel";
+
+export default async function AdminUsersPage() {
+  const session = await getSession();
+
+  if (!session) redirect("/login");
+
+  if (session.role !== "ADMIN") {
+    redirect("/dashboard");
+  }
+
+  return <AdminUsersPanel currentUserId={session.id} />;
+}
