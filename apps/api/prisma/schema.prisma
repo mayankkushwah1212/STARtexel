@@ -166,20 +166,24 @@ model Department {
 }
 
 model Startup {
-  id                 String       @id @default(uuid()) @db.Uuid
-  name               String       @db.VarChar(255)
-  registrationNumber String       @unique @map("registration_number") @db.VarChar(100)
-  description        String       @db.Text
-  industry           String       @db.VarChar(100)
-  stage              StartupStage @default(EARLY_STAGE)
-  website            String?      @db.VarChar(255)
-  foundedYear        Int?         @map("founded_year")
-  headquarters       String?      @db.VarChar(255)
-  teamSize           Int?         @map("team_size")
-  logoUrl            String?      @map("logo_url") @db.VarChar(500)
-  verified           Boolean      @default(false)
-  createdAt          DateTime     @default(now()) @map("created_at")
-  updatedAt          DateTime     @updatedAt @map("updated_at")
+  id                  String                      @id @default(uuid()) @db.Uuid
+  name                String                      @db.VarChar(255)
+  registrationNumber  String                      @unique @map("registration_number") @db.VarChar(100)
+  description         String                      @db.Text
+  industry            String                      @db.VarChar(100)
+  stage               StartupStage                @default(EARLY_STAGE)
+  website             String?                     @db.VarChar(255)
+  foundedYear         Int?                        @map("founded_year")
+  headquarters        String?                     @db.VarChar(255)
+  teamSize            Int?                        @map("team_size")
+  logoUrl             String?                     @map("logo_url") @db.VarChar(500)
+  verified            Boolean                     @default(false)
+  embedding           Unsupported("vector(384)")?
+  embeddingModel      String?                     @map("embedding_model") @db.VarChar(255)
+  embeddingSourceHash String?                     @map("embedding_source_hash") @db.VarChar(64)
+  embeddedAt          DateTime?                   @map("embedded_at")
+  createdAt           DateTime                    @default(now()) @map("created_at")
+  updatedAt           DateTime                    @updatedAt @map("updated_at")
 
   users        User[]
   proposals    Proposal[]
@@ -235,6 +239,9 @@ model Problem {
   expectedOutcomes    String?                     @map("expected_outcomes") @db.Text
   tags                String[]                    @default([])
   embedding           Unsupported("vector(384)")?
+  embeddingModel      String?                     @map("embedding_model") @db.VarChar(255)
+  embeddingSourceHash String?                     @map("embedding_source_hash") @db.VarChar(64)
+  embeddedAt          DateTime?                   @map("embedded_at")
   createdAt           DateTime                    @default(now()) @map("created_at")
   updatedAt           DateTime                    @updatedAt @map("updated_at")
 
@@ -248,21 +255,24 @@ model Problem {
 }
 
 model Proposal {
-  id                String                      @id @default(uuid()) @db.Uuid
-  code              String                      @unique @db.VarChar(50)
-  title             String                      @db.VarChar(255)
-  summary           String                      @db.Text
-  technicalApproach String                      @map("technical_approach") @db.Text
-  budget            Decimal                     @db.Decimal(12, 2)
-  durationMonths    Int                         @map("duration_months")
-  status            ProposalStatus              @default(SUBMITTED)
-  problemId         String                      @map("problem_id") @db.Uuid
-  startupId         String                      @map("startup_id") @db.Uuid
-  submittedById     String                      @map("submitted_by_id") @db.Uuid
-  embedding         Unsupported("vector(384)")?
-  submittedAt       DateTime                    @default(now()) @map("submitted_at")
-  createdAt         DateTime                    @default(now()) @map("created_at")
-  updatedAt         DateTime                    @updatedAt @map("updated_at")
+  id                  String                      @id @default(uuid()) @db.Uuid
+  code                String                      @unique @db.VarChar(50)
+  title               String                      @db.VarChar(255)
+  summary             String                      @db.Text
+  technicalApproach   String                      @map("technical_approach") @db.Text
+  budget              Decimal                     @db.Decimal(12, 2)
+  durationMonths      Int                         @map("duration_months")
+  status              ProposalStatus              @default(SUBMITTED)
+  problemId           String                      @map("problem_id") @db.Uuid
+  startupId           String                      @map("startup_id") @db.Uuid
+  submittedById       String                      @map("submitted_by_id") @db.Uuid
+  embedding           Unsupported("vector(384)")?
+  submittedAt         DateTime                    @default(now()) @map("submitted_at")
+  embeddingModel      String?                     @map("embedding_model") @db.VarChar(255)
+  embeddingSourceHash String?                     @map("embedding_source_hash") @db.VarChar(64)
+  embeddedAt          DateTime?                   @map("embedded_at")
+  createdAt           DateTime                    @default(now()) @map("created_at")
+  updatedAt           DateTime                    @updatedAt @map("updated_at")
 
   problem     Problem      @relation(fields: [problemId], references: [id], onDelete: Cascade)
   startup     Startup      @relation(fields: [startupId], references: [id], onDelete: Cascade)

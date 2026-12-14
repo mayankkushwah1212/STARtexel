@@ -46,6 +46,7 @@ describe('Problems & Proposals CRUD, RBAC & State Machines', () => {
 
     prisma = app.get(PrismaService);
     auditService = app.get(AuditService);
+    await auditService.flushPendingAnchors();
 
     // 1. Authenticate seeded users to acquire tokens
     const login = async (email: string) => {
@@ -483,7 +484,12 @@ describe('Problems & Proposals CRUD, RBAC & State Machines', () => {
     });
 
     it('verifies that all state transitions produced a cryptographically valid audit log chain', async () => {
+      await auditService.flushPendingAnchors();
       const verification = await auditService.verifyChain();
+
+      if (verification.valid !== true) {
+        console.error('Audit verification failed:', verification);
+      }
       expect(verification.valid).toBe(true);
       expect(verification.totalRecords).toBeGreaterThan(0);
     });

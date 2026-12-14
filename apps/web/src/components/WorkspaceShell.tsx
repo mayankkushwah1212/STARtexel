@@ -73,7 +73,7 @@ const navigation = [
     href: "/matching",
     icon: BrainCircuit,
     roles: ["ADMIN", "DEPT", "STARTUP"],
-    ready: false,
+    ready: true,
   },
   {
     label: "Audit Console",

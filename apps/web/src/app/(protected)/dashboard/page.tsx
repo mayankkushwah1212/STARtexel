@@ -147,7 +147,7 @@ export default async function DashboardPage() {
         description: "Discover relevant opportunities using semantic matching.",
         icon: BrainCircuit,
         href: "/matching",
-        ready: false,
+        ready: true,
       },
     ] : []),
   ];

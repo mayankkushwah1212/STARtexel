@@ -13,6 +13,7 @@ import { ProposalsModule } from './proposals/proposals.module';
 import { EvaluationsModule } from './evaluations/evaluations.module';
 import { PilotsModule } from './pilots/pilots.module';
 import { ProcurementsModule } from './procurements/procurements.module';
+import { AiModule } from './ai/ai.module';
 
 @Module({
   imports: [
@@ -35,6 +36,7 @@ import { ProcurementsModule } from './procurements/procurements.module';
     EvaluationsModule,
     PilotsModule,
     ProcurementsModule,
+    AiModule,
   ],
   controllers: [AppController],
   providers: [AppService],
